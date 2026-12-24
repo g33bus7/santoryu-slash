@@ -356,27 +356,35 @@
     }
 
     #haki-btn {
+      position: absolute;
+      bottom: 18px;
+      right: 18px;
+      z-index: 16;
       pointer-events: auto;
-      padding: 8px 16px;
+      touch-action: manipulation;
+      padding: 11px 16px;
+      min-height: 44px;
       border-radius: 999px;
-      border: 1.5px solid rgba(192, 72, 255, 0.4);
-      background: rgba(25, 14, 38, 0.72);
-      color: #a995bf;
+      border: 1.5px solid rgba(255, 30, 50, 0.45);
+      background: rgba(14, 8, 12, 0.78);
+      color: #c9a3aa;
       font-size: 12px;
       font-weight: 900;
-      letter-spacing: 1px;
+      letter-spacing: 0.9px;
       text-transform: uppercase;
       cursor: not-allowed;
       transition: all 0.2s;
       white-space: nowrap;
+      backdrop-filter: blur(6px);
+      -webkit-tap-highlight-color: transparent;
     }
 
     #haki-btn.ready {
       cursor: pointer;
-      background: linear-gradient(135deg, #16a34a, #9333ea);
+      background: linear-gradient(135deg, #12060a 0%, #b91c1c 52%, #ff1e32 100%);
       color: #ffffff;
-      border-color: #f0abfc;
-      box-shadow: 0 0 22px rgba(192, 72, 255, 0.85), 0 0 10px rgba(46, 232, 108, 0.75);
+      border-color: #ffffff;
+      box-shadow: 0 0 24px rgba(255, 30, 50, 0.9), 0 0 10px rgba(255, 255, 255, 0.65);
       animation: hakiPulse 0.75s infinite alternate;
     }
 
@@ -734,8 +742,8 @@
         <div id="haki-fill"></div>
         <div class="haki-label" id="haki-label">HAKI 0%</div>
       </div>
-      <button id="haki-btn" disabled>⚡ ENMA [SPACE]</button>
     </div>
+    <button id="haki-btn" type="button" disabled>⚡ SUPREME KING HAKI</button>
 
     <!-- Start Menu Overlay -->
     <div class="overlay" id="start-overlay">
@@ -1584,7 +1592,14 @@
         updateHUD();
       }
 
-      hakiBtnEl.addEventListener('click', triggerHakiUltimate);
+      function onHakiButtonTap(e) {
+        e.stopPropagation();
+        if (e.cancelable) e.preventDefault();
+        triggerHakiUltimate();
+      }
+      hakiBtnEl.addEventListener('pointerdown', onHakiButtonTap);
+      hakiBtnEl.addEventListener('touchstart', onHakiButtonTap, { passive: false });
+      hakiBtnEl.addEventListener('click', onHakiButtonTap);
       window.addEventListener('keydown', (e) => {
         if (e.code === 'Space' || e.key === 'e' || e.key === 'E') {
           if (state === 'playing' && haki >= 100) {
