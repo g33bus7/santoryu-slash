@@ -1037,6 +1037,37 @@
         });
       }
 
+      function playChompSound(step = 0) {
+        const ac = ensureAudio();
+        if (!ac) return;
+        const now = ac.currentTime;
+        const osc = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(220 + step * 55, now);
+        osc.frequency.exponentialRampToValueAtTime(75, now + 0.12);
+        g.gain.setValueAtTime(0.24, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+        osc.connect(g); g.connect(ac.destination);
+        osc.start(now); osc.stop(now + 0.15);
+      }
+
+      function playSecretFanfare() {
+        const ac = ensureAudio();
+        if (!ac) return;
+        const now = ac.currentTime;
+        [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((freq, i) => {
+          const osc = ac.createOscillator();
+          const g = ac.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(freq, now + i * 0.07);
+          g.gain.setValueAtTime(0.18, now + i * 0.07);
+          g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.07 + 0.42);
+          osc.connect(g); g.connect(ac.destination);
+          osc.start(now + i * 0.07); osc.stop(now + i * 0.07 + 0.45);
+        });
+      }
+
       muteBtn.addEventListener('click', () => {
         muted = !muted;
         muteBtn.textContent = muted ? '🔇' : '🔊';
@@ -1308,6 +1339,8 @@
       let isSlicing = false;
       let activePointerId = null;
       let trail = []; // { x, y, life, speed }
+      let currentStroke = []; // full stroke points for hidden star gesture
+      let luffyFeast = null; // { timer, duration, chompStep, awarded }
       let lastSlashSfxTime = 0;
 
       // Combo tracker
@@ -1423,6 +1456,8 @@
         techniqueBanners = [];
         lightningBolts = [];
         trail = [];
+        currentStroke = [];
+        luffyFeast = null;
         comboHits = 0;
         comboWindowTimer = 0;
         spawnCooldown = 0.20;
@@ -1948,8 +1983,348 @@
           }
         }
 
+        const lastPt = currentStroke[currentStroke.length - 1];
+        if (!lastPt || Math.hypot(x - lastPt.x, y - lastPt.y) >= 10) {
+          currentStroke.push({ x, y });
+          if (currentStroke.length > 180) currentStroke.shift();
+        }
         trail.push({ x, y, life: 0.17, maxLife: 0.17, speed });
         if (trail.length > 26) trail.shift();
+      }
+
+      // ============================================================
+      // HIDDEN MOVE: DRAW A STAR -> GIANT MEAT + LUFFY (+20,000 PTS!)
+      // ============================================================
+      function simplifyRDP(pts, eps) {
+        if (pts.length < 3) return pts;
+        let maxD = 0, idx = 0;
+        const a = pts[0], b = pts[pts.length - 1];
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const l2 = dx * dx + dy * dy;
+        for (let i = 1; i < pts.length - 1; i++) {
+          let d;
+          if (l2 === 0) d = Math.hypot(pts[i].x - a.x, pts[i].y - a.y);
+          else {
+            const t = Math.max(0, Math.min(1, ((pts[i].x - a.x) * dx + (pts[i].y - a.y) * dy) / l2));
+            d = Math.hypot(pts[i].x - (a.x + t * dx), pts[i].y - (a.y + t * dy));
+          }
+          if (d > maxD) { maxD = d; idx = i; }
+        }
+        if (maxD > eps) {
+          const left = simplifyRDP(pts.slice(0, idx + 1), eps);
+          const right = simplifyRDP(pts.slice(idx), eps);
+          return left.slice(0, -1).concat(right);
+        }
+        return [a, b];
+      }
+
+      function segmentsIntersect(a, b, c, d) {
+        const ccw = (p1, p2, p3) => (p3.y - p1.y) * (p2.x - p1.x) > (p2.y - p1.y) * (p3.x - p1.x);
+        return (ccw(a, c, d) !== ccw(b, c, d)) && (ccw(a, b, c) !== ccw(a, b, d));
+      }
+
+      function detectStarGesture(pts) {
+        if (pts.length < 10) return false;
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, totalLen = 0;
+        for (let i = 0; i < pts.length; i++) {
+          const p = pts[i];
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+          if (i > 0) totalLen += Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y);
+        }
+        const bw = maxX - minX, bh = maxY - minY;
+        const diag = Math.hypot(bw, bh);
+        if (bw < 75 || bh < 75 || totalLen < diag * 2.2) return false;
+        const aspect = bw / bh;
+        if (aspect < 0.42 || aspect > 2.35) return false;
+
+        // Start and end should come reasonably close to closing the star
+        const endGap = Math.hypot(pts[0].x - pts[pts.length - 1].x, pts[0].y - pts[pts.length - 1].y);
+        if (endGap > diag * 0.58) return false;
+
+        const simp = simplifyRDP(pts, Math.max(12, diag * 0.065));
+        if (simp.length < 5 || simp.length > 10) return false;
+
+        // Count sharp star-point corners (interior turns >= ~90 deg)
+        let sharpCorners = 0;
+        for (let i = 1; i < simp.length - 1; i++) {
+          const v1x = simp[i].x - simp[i - 1].x;
+          const v1y = simp[i].y - simp[i - 1].y;
+          const v2x = simp[i + 1].x - simp[i].x;
+          const v2y = simp[i + 1].y - simp[i].y;
+          const l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
+          if (l1 < 18 || l2 < 18) continue;
+          const cosTurn = (v1x * v2x + v1y * v2y) / (l1 * l2);
+          // For a 5-pointed star, each reversal bends ~144 deg (cos <= -0.1)
+          if (cosTurn <= 0.15) sharpCorners++;
+        }
+        if (sharpCorners < 4 || sharpCorners > 7) return false;
+
+        // A 5-pointed star MUST have crossing segments (unlike normal Fruit Ninja zig-zags!)
+        let crossings = 0;
+        for (let i = 0; i < simp.length - 1; i++) {
+          for (let j = i + 2; j < simp.length - 1; j++) {
+            if (i === 0 && j === simp.length - 2) continue;
+            if (segmentsIntersect(simp[i], simp[i + 1], simp[j], simp[j + 1])) crossings++;
+          }
+        }
+        return crossings >= 2;
+      }
+
+      function triggerLuffyFeast() {
+        if (state !== 'playing' || luffyFeast) return;
+        luffyFeast = { timer: 0, duration: 3.1, chompStep: 0, awarded: false };
+        playSecretFanfare();
+        shakeTime = 0.25;
+        shakeIntensity = 8;
+
+        techniqueBanners.push({
+          kanji: '秘技 • 麦わらの宴',
+          title: "★ SECRET MOVE: LUFFY'S MEAT FEAST! ★",
+          color: '#fef08a',
+          accent: '#f59e0b',
+          life: 2.6,
+          maxLife: 2.6,
+        });
+
+        // Golden star burst particles
+        for (let i = 0; i < 36; i++) {
+          const a = (i / 36) * Math.PI * 2;
+          const spd = 140 + Math.random() * 280;
+          particles.push({
+            x: W / 2, y: H * 0.52,
+            vx: Math.cos(a) * spd, vy: Math.sin(a) * spd,
+            r: 4 + Math.random() * 5,
+            color: i % 2 === 0 ? '#fde047' : '#fb923c',
+            life: 0.7 + Math.random() * 0.5,
+            maxLife: 1.2,
+            gravity: 160,
+          });
+        }
+      }
+
+      function drawLuffyFeast() {
+        if (!luffyFeast) return;
+        const t = luffyFeast.timer;
+        const dur = luffyFeast.duration;
+        const fade = t > dur - 0.45 ? Math.max(0, (dur - t) / 0.45) : 1;
+
+        ctx.save();
+        ctx.globalAlpha = fade;
+
+        // Golden radial spotlight behind the giant meat
+        const cx = W * 0.5;
+        const cy = H * 0.54;
+        const spotR = Math.min(W, H) * 0.42;
+        const glow = ctx.createRadialGradient(cx, cy, 20, cx, cy, spotR);
+        glow.addColorStop(0, 'rgba(254, 240, 138, 0.34)');
+        glow.addColorStop(0.55, 'rgba(249, 115, 22, 0.14)');
+        glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(cx, cy, spotR, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Phase 1: Giant Meat bounces up from bottom (0.0 -> 0.55s)
+        const popProgress = Math.min(1, t / 0.5);
+        const easeOutBack = 1 - Math.pow(1 - popProgress, 3) + Math.sin(popProgress * Math.PI) * 0.12;
+        const meatY = H + 120 - (H + 120 - cy) * Math.min(1.06, easeOutBack);
+        const meatScale = Math.min(W, H) * 0.0036;
+        const meatW = Math.min(270, Math.max(150, 210 * meatScale));
+        const bites = t < 0.85 ? 0 : t < 1.3 ? 1 : t < 1.75 ? 2 : 3;
+
+        // Draw Giant Meat (shrinking/bitten with each Luffy chomp!)
+        ctx.save();
+        ctx.translate(cx - meatW * 0.08, meatY);
+        if (bites < 3) {
+          // Shake slightly on each chomp
+          const chompShake = (t > 0.85 && t < 1.85) ? Math.sin(t * 48) * 5 : 0;
+          ctx.translate(chompShake, 0);
+          ctx.rotate(-0.12);
+
+          // Clip away right-side chunks as Luffy takes bites!
+          if (bites > 0) {
+            ctx.beginPath();
+            const remainRatio = bites === 1 ? 0.68 : 0.38;
+            ctx.rect(-meatW, -meatW, meatW * (0.5 + remainRatio), meatW * 2);
+            ctx.clip();
+          }
+
+          if (meatImg.complete && meatImg.naturalWidth > 0) {
+            const mh = meatW * (meatImg.naturalHeight / meatImg.naturalWidth);
+            ctx.drawImage(meatImg, -meatW / 2, -mh / 2, meatW, mh);
+          } else {
+            ctx.fillStyle = '#9a3412';
+            ctx.beginPath();
+            ctx.ellipse(0, 0, meatW * 0.45, meatW * 0.32, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        } else {
+          // Only the clean white cartoon bone remains, spinning away!
+          const boneT = Math.min(1, (t - 1.75) / 0.9);
+          ctx.translate(-boneT * 90, -boneT * 50 + boneT * boneT * 180);
+          ctx.rotate(-0.2 - boneT * 4.5);
+          ctx.fillStyle = '#f8fafc';
+          ctx.strokeStyle = '#334155';
+          ctx.lineWidth = 3;
+          const bl = meatW * 0.52;
+          ctx.beginPath();
+          ctx.roundRect ? null : null;
+          ctx.rect(-bl / 2, -10, bl, 20);
+          ctx.fill();
+          ctx.stroke();
+          for (const dir of [-1, 1]) {
+            ctx.beginPath();
+            ctx.arc(dir * bl / 2, -11, 14, 0, Math.PI * 2);
+            ctx.arc(dir * bl / 2, 11, 14, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+
+        // Phase 2: Anime Monkey D. Luffy leaps in from the right and eats the giant meat!
+        if (t >= 0.4) {
+          const enterT = Math.min(1, (t - 0.4) / 0.35);
+          const luffyTargetX = cx + meatW * 0.48;
+          const luffyX = W + 110 - (W + 110 - luffyTargetX) * (1 - Math.pow(1 - enterT, 3));
+          const luffyBounce = Math.abs(Math.sin(t * 14)) * (t < 1.85 ? 10 : 4);
+          const luffyY = cy - luffyBounce;
+          const lr = Math.min(72, Math.max(46, Math.min(W, H) * 0.11));
+
+          ctx.save();
+          ctx.translate(luffyX, luffyY);
+
+          // Red vest shoulders
+          ctx.fillStyle = '#dc2626';
+          ctx.beginPath();
+          ctx.ellipse(0, lr * 1.05, lr * 0.82, lr * 0.52, 0, Math.PI, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#1e1b18';
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
+
+          // Luffy Head
+          ctx.fillStyle = '#f5cba7';
+          ctx.beginPath();
+          ctx.arc(0, 0, lr * 0.72, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#1e1b18';
+          ctx.lineWidth = 2.8;
+          ctx.stroke();
+
+          // Black messy spiky hair
+          ctx.fillStyle = '#111827';
+          ctx.beginPath();
+          ctx.arc(0, -lr * 0.18, lr * 0.74, Math.PI * 1.02, Math.PI * 1.98);
+          ctx.lineTo(lr * 0.55, -lr * 0.12);
+          ctx.lineTo(lr * 0.25, -lr * 0.32);
+          ctx.lineTo(0, -lr * 0.12);
+          ctx.lineTo(-lr * 0.28, -lr * 0.34);
+          ctx.lineTo(-lr * 0.58, -lr * 0.10);
+          ctx.closePath();
+          ctx.fill();
+
+          // Iconic Straw Hat!
+          ctx.save();
+          ctx.rotate(0.14);
+          ctx.fillStyle = '#facc15';
+          ctx.strokeStyle = '#713f12';
+          ctx.lineWidth = 2.5;
+          // Hat brim
+          ctx.beginPath();
+          ctx.ellipse(0, -lr * 0.42, lr * 1.18, lr * 0.26, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          // Hat dome
+          ctx.beginPath();
+          ctx.arc(0, -lr * 0.46, lr * 0.68, Math.PI, Math.PI * 2);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          // Red ribbon band
+          ctx.fillStyle = '#dc2626';
+          ctx.fillRect(-lr * 0.67, -lr * 0.58, lr * 1.34, lr * 0.15);
+          ctx.restore();
+
+          // Scar under left eye (two stitches)
+          ctx.strokeStyle = '#7f1d1d';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(-lr * 0.34, lr * 0.10);
+          ctx.lineTo(-lr * 0.14, lr * 0.12);
+          ctx.moveTo(-lr * 0.28, lr * 0.06);
+          ctx.lineTo(-lr * 0.28, lr * 0.15);
+          ctx.moveTo(-lr * 0.20, lr * 0.07);
+          ctx.lineTo(-lr * 0.20, lr * 0.16);
+          ctx.stroke();
+
+          // Eyes (starry-eyed when celebrating!)
+          if (t >= 1.8) {
+            ctx.fillStyle = '#fde047';
+            ctx.font = `900 ${Math.round(lr * 0.42)}px sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('★', -lr * 0.24, -lr * 0.08);
+            ctx.fillText('★', lr * 0.24, -lr * 0.08);
+          } else {
+            ctx.fillStyle = '#111827';
+            ctx.beginPath();
+            ctx.arc(-lr * 0.24, -lr * 0.08, lr * 0.09, 0, Math.PI * 2);
+            ctx.arc(lr * 0.24, -lr * 0.08, lr * 0.09, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // Mouth: giant chomping mouth during bites, huge shishishi grin after!
+          const chompOpen = t < 1.8 ? (0.35 + 0.65 * Math.abs(Math.sin(t * 16))) : 0.65;
+          ctx.fillStyle = t < 1.8 ? '#991b1b' : '#ffffff';
+          ctx.strokeStyle = '#1e1b18';
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.ellipse(0, lr * 0.30, lr * 0.44, lr * 0.28 * chompOpen, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          if (t >= 1.8) {
+            // Classic Luffy wide toothy grin lines
+            ctx.beginPath();
+            ctx.moveTo(-lr * 0.42, lr * 0.30);
+            ctx.lineTo(lr * 0.42, lr * 0.30);
+            ctx.stroke();
+          }
+
+          // Speech bubble ("MEEEAAAAT!!" -> "SHISHISHI! +20,000!")
+          const shout = t < 1.8 ? 'MEEEAAAAT!!' : 'SHISHISHI!!';
+          ctx.font = `900 ${Math.round(lr * 0.34)}px 'Segoe UI', system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.lineWidth = 4;
+          ctx.strokeStyle = '#000';
+          ctx.strokeText(shout, 0, -lr * 1.15);
+          ctx.fillStyle = '#fef08a';
+          ctx.fillText(shout, 0, -lr * 1.15);
+
+          ctx.restore();
+        }
+
+        // Phase 3: Giant +20,000 PTS! banner once eaten
+        if (t >= 1.75) {
+          const popT = Math.min(1, (t - 1.75) / 0.25);
+          const sc = 0.6 + 0.55 * Math.sin(popT * Math.PI * 0.7);
+          ctx.save();
+          ctx.translate(cx, cy + Math.min(120, H * 0.20));
+          ctx.scale(sc, sc);
+          ctx.font = `900 ${Math.min(44, Math.max(28, W * 0.06))}px 'Segoe UI', system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.lineWidth = 7;
+          ctx.strokeStyle = '#451a03';
+          ctx.strokeText('+20,000 PTS!', 0, 0);
+          ctx.fillStyle = '#fde047';
+          ctx.fillText('+20,000 PTS!', 0, 0);
+          ctx.restore();
+        }
+
+        ctx.restore();
       }
 
       canvas.addEventListener('pointerdown', (e) => {
@@ -1959,6 +2334,7 @@
         activePointerId = e.pointerId;
         canvas.setPointerCapture(e.pointerId);
         trail = [{ x: e.clientX, y: e.clientY, life: 0.17, maxLife: 0.17, speed: 0 }];
+        currentStroke = [{ x: e.clientX, y: e.clientY }];
       });
 
       canvas.addEventListener('pointermove', (e) => {
@@ -1968,6 +2344,10 @@
 
       function endSlice(e) {
         if (e.pointerId !== activePointerId) return;
+        if (state === 'playing' && !luffyFeast && detectStarGesture(currentStroke)) {
+          triggerLuffyFeast();
+        }
+        currentStroke = [];
         isSlicing = false;
         activePointerId = null;
       }
@@ -2389,6 +2769,37 @@
             if (shakeTime > 0) shakeTime = Math.max(0, shakeTime - rawDt);
             if (redFlashAlpha > 0) redFlashAlpha = Math.max(0, redFlashAlpha - rawDt * 1.5);
 
+            // Hidden Star Move: Luffy Meat Feast animation & +20,000 pts reward
+            if (luffyFeast) {
+              luffyFeast.timer += rawDt;
+              if (luffyFeast.chompStep === 0 && luffyFeast.timer >= 0.85) {
+                luffyFeast.chompStep = 1; playChompSound(0); shakeTime = 0.12; shakeIntensity = 6;
+              } else if (luffyFeast.chompStep === 1 && luffyFeast.timer >= 1.30) {
+                luffyFeast.chompStep = 2; playChompSound(1); shakeTime = 0.12; shakeIntensity = 7;
+              } else if (luffyFeast.chompStep === 2 && luffyFeast.timer >= 1.75) {
+                luffyFeast.chompStep = 3; playChompSound(2); shakeTime = 0.22; shakeIntensity = 10;
+                if (!luffyFeast.awarded) {
+                  luffyFeast.awarded = true;
+                  score += 20000;
+                  playSecretFanfare();
+                  for (let i = 0; i < 40; i++) {
+                    const a = Math.random() * Math.PI * 2;
+                    const spd = 160 + Math.random() * 380;
+                    particles.push({
+                      x: W * 0.5, y: H * 0.54,
+                      vx: Math.cos(a) * spd, vy: Math.sin(a) * spd - 60,
+                      r: 4 + Math.random() * 6,
+                      color: i % 2 === 0 ? '#fde047' : '#ef4444',
+                      life: 0.6 + Math.random() * 0.5, maxLife: 1.1, gravity: 240,
+                    });
+                  }
+                }
+              }
+              if (luffyFeast.timer >= luffyFeast.duration) {
+                luffyFeast = null;
+              }
+            }
+
             // Timed modes countdown (slows down while Op Op Fruit ROOM is active!)
             if (selectedMode !== 'classic') {
               timeLeft -= dt;
@@ -2584,6 +2995,9 @@
           ctx.stroke();
           ctx.restore();
         }
+
+        // Draw Hidden Star Move: Luffy Giant Meat Feast
+        drawLuffyFeast();
 
         // Draw Santoryu triple-katana blade trail
         drawSantoryuTrail();
