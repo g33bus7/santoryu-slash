@@ -1388,6 +1388,7 @@
       let currentStroke = []; // full stroke points for hidden star gesture
       let luffyFeast = null; // { timer, duration, chompStep, awarded }
       let gear5Finale = null; // { timer, duration, punched, feastStarted, awarded }
+      let secretCooldown = 0; // 20s cooldown after secret move finishes
       let lastSlashSfxTime = 0;
 
       // Combo tracker
@@ -1506,6 +1507,7 @@
         currentStroke = [];
         luffyFeast = null;
         gear5Finale = null;
+        secretCooldown = 0;
         comboHits = 0;
         comboWindowTimer = 0;
         spawnCooldown = 0.20;
@@ -2693,7 +2695,16 @@
         if (e.pointerId !== activePointerId) return;
         if (state === 'playing' && detectStarGesture(currentStroke)) {
           if (!luffyFeast && !gear5Finale) {
-            triggerLuffyFeast();
+            if (secretCooldown <= 0) {
+              triggerLuffyFeast();
+            } else {
+              popups.push({
+                x: W * 0.5, y: H * 0.45,
+                text: `★ COOLDOWN ${Math.ceil(secretCooldown)}s`,
+                color: '#cbd5e1',
+                life: 0.9, maxLife: 0.9, size: 20,
+              });
+            }
           } else if (luffyFeast && luffyFeast.timer < 2.0 && !gear5Finale) {
             triggerGear5Finale();
           }
@@ -3119,6 +3130,7 @@
             if (hakiFlashTimer > 0) hakiFlashTimer = Math.max(0, hakiFlashTimer - rawDt);
             if (shakeTime > 0) shakeTime = Math.max(0, shakeTime - rawDt);
             if (redFlashAlpha > 0) redFlashAlpha = Math.max(0, redFlashAlpha - rawDt * 1.5);
+            if (secretCooldown > 0 && !luffyFeast && !gear5Finale) secretCooldown = Math.max(0, secretCooldown - rawDt);
 
             // Hidden Star Move: Luffy Meat Feast animation & +20,000 pts reward
             if (luffyFeast) {
@@ -3148,6 +3160,7 @@
               }
               if (luffyFeast.timer >= luffyFeast.duration) {
                 luffyFeast = null;
+                secretCooldown = 20;
               }
             }
 
@@ -3192,6 +3205,7 @@
               }
               if (gear5Finale.timer >= gear5Finale.duration) {
                 gear5Finale = null;
+                secretCooldown = 20;
               }
             }
 
