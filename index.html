@@ -1247,13 +1247,28 @@
       let selectedMode = 'classic'; // classic | blitz | zen
       let state = 'menu'; // menu | playing | gameover
       let score = 0;
-      function loadBestScore() {
-        try { return Number(localStorage.getItem('zoro_santoryu_best') || 0) || 0; } catch (_) { return 0; }
+      const MODE_LABELS = {
+        classic: 'CLASSIC',
+        blitz: 'BLITZ',
+        zen: 'WANO ZEN',
+      };
+      function loadModeBest(mode) {
+        try {
+          const v = localStorage.getItem('zoro_santoryu_best_' + mode);
+          if (v !== null) return Number(v) || 0;
+          // Migrate legacy single high score into classic once if no per-mode score exists yet
+          if (mode === 'classic') return Number(localStorage.getItem('zoro_santoryu_best') || 0) || 0;
+          return 0;
+        } catch (_) { return 0; }
       }
-      function saveBestScore(val) {
-        try { localStorage.setItem('zoro_santoryu_best', String(val)); } catch (_) {}
+      function saveModeBest(mode, val) {
+        try { localStorage.setItem('zoro_santoryu_best_' + mode, String(val)); } catch (_) {}
       }
-      let bestScore = loadBestScore();
+      const bestScores = {
+        classic: loadModeBest('classic'),
+        blitz: loadModeBest('blitz'),
+        zen: loadModeBest('zen'),
+      };
       let newRecordThisRun = false;
       let lives = 3;
       let maxLives = 3;
@@ -1321,6 +1336,7 @@
           modeBtns.forEach(b => b.classList.remove('selected'));
           btn.classList.add('selected');
           selectedMode = btn.dataset.mode;
+          updateHUD();
         });
       });
 
@@ -1328,14 +1344,16 @@
         scoreValEl.textContent = score;
         const bounty = computeBounty(score);
         bountyTextEl.innerHTML = formatBerries(bounty);
-        if (score > bestScore) {
-          bestScore = score;
+        if (state === 'playing' && score > bestScores[selectedMode]) {
+          bestScores[selectedMode] = score;
           newRecordThisRun = true;
-          saveBestScore(bestScore);
+          saveModeBest(selectedMode, score);
         }
-        bestTextEl.textContent = `HIGH SCORE: ${bestScore}`;
+        const modeBest = bestScores[selectedMode];
+        const modeLabel = MODE_LABELS[selectedMode] || 'CLASSIC';
+        bestTextEl.textContent = `${modeLabel} BEST: ${modeBest}`;
         bestTextEl.classList.toggle('new-best', newRecordThisRun && score > 0);
-        if (menuHighscoreEl) menuHighscoreEl.textContent = `🏆 HIGH SCORE: ${bestScore}`;
+        if (menuHighscoreEl) menuHighscoreEl.textContent = `🏆 ${modeLabel} HIGH SCORE: ${modeBest}`;
 
         // Lives or Timer
         if (selectedMode === 'classic') {
@@ -1418,17 +1436,17 @@
 
       function endGame() {
         state = 'gameover';
-        if (score > bestScore) {
-          bestScore = score;
+        if (score > bestScores[selectedMode]) {
+          bestScores[selectedMode] = score;
           newRecordThisRun = true;
-          saveBestScore(bestScore);
+          saveModeBest(selectedMode, score);
         }
         const isNewHigh = newRecordThisRun && score > 0;
         const bounty = computeBounty(score);
         document.getElementById('go-rank').textContent = getZoroRank(bounty);
         document.getElementById('go-bounty').innerHTML = formatBerries(bounty) + '-';
         document.getElementById('go-score').textContent = score;
-        document.getElementById('go-best').textContent = bestScore;
+        document.getElementById('go-best').textContent = bestScores[selectedMode];
         document.getElementById('go-new-record').classList.toggle('show', isNewHigh);
         document.getElementById('go-sliced').textContent = slicedCount;
         document.getElementById('go-combo').textContent = `${Math.max(1, maxCombo)}x`;
